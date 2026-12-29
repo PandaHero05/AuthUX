@@ -1,0 +1,78 @@
+# Va en tu fork de AuthUX, en: .github/workflows/arm64.yml
+#
+# 1. Compila la version publicada v0.0.2a-beta para ARM64 y Windows 11 24H2.
+# 2. La carga en una maquina con Windows 11 ARM real. Si falla, sale en rojo
+#    y NO hay que instalarla.
+name: AuthUX ARM64
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  FUENTE: 4f81e7a7225a9ffc78dda3880288e178fe278724 # v0.0.2a-beta
+
+jobs:
+  compilar:
+    runs-on: windows-2022
+    timeout-minutes: 40
+    steps:
+      - name: Codigo de AuthUX
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: world-windows-federation/AuthUX
+          ref: ${{ env.FUENTE }}
+          submodules: recursive
+          path: src
+          persist-credentials: false
+
+      - name: Tu fork (para el instalador)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: fork
+          persist-credentials: false
+
+      - uses: microsoft/setup-msbuild@30375c66a4eea26614e0d39710365f22f8b0af57 # v3.0.0
+
+      - name: Compilar
+        shell: pwsh
+        working-directory: src
+        run: |
+          msbuild AuthUX.sln -t:Restore -p:RestorePackagesConfig=true -p:Configuration=Release.GE -p:Platform=ARM64 -v:minimal
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          msbuild AuthUX.sln -m -p:Configuration=Release.GE -p:Platform=ARM64 -v:minimal
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - name: Empaquetar
+        shell: pwsh
+        run: |
+          $dll = @(Get-ChildItem src -Recurse -Filter AuthUX.dll)
+          if ($dll.Count -ne 1) { throw "Esperaba un AuthUX.dll y hay $($dll.Count)" }
+          if (-not (Test-Path fork/authux_arm64.ps1)) { throw 'Falta subir authux_arm64.ps1 a la raiz de tu fork' }
+          New-Item paquete -ItemType Directory | Out-Null
+          Copy-Item $dll[0].FullName, fork/authux_arm64.ps1 paquete
+          Copy-Item src/LICENSE paquete/LICENSE.txt
+          "Codigo: https://github.com/world-windows-federation/AuthUX/tree/$env:FUENTE" | Set-Content paquete/FUENTE.txt
+          Get-FileHash paquete/AuthUX.dll | Format-List
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: AuthUX-ARM64
+          path: paquete
+          if-no-files-found: error
+
+  probar:
+    needs: compilar
+    runs-on: windows-11-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: AuthUX-ARM64
+          path: paquete
+
+      - name: Cargar AuthUX en Windows 11 ARM
+        shell: cmd
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File paquete\authux_arm64.ps1 -Prueba
